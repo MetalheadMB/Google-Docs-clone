@@ -1,0 +1,17 @@
+# Render Blueprint: New > Blueprint > pick this repo. Creates one web service
+# with a persistent disk so the SQLite database survives deploys and restarts.
+services:
+  - type: web
+    name: ajaia-docs
+    runtime: docker
+    plan: starter # persistent disks need a paid plan; see README for the free option
+    healthCheckPath: /api/health
+    envVars:
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: DB_PATH
+        value: /data/ajaia-docs.db
+    disk:
+      name: ajaia-data
+      mountPath: /data
+      sizeGB: 1
