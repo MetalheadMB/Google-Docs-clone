@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { RequestHandler, Request } from "express";
-import type { Db, UserRow } from "./db.ts";
+import type { Sql, UserRow } from "./db.ts";
 import { HttpError } from "./errors.ts";
 
 /**
@@ -33,11 +33,10 @@ declare module "express-serve-static-core" {
   }
 }
 
-export function loadUser(db: Db, secret: string): RequestHandler {
-  const byId = db.prepare("SELECT id, email, name FROM users WHERE id = ?");
-  return (req, _res, next) => {
+export function loadUser(sql: Sql, secret: string): RequestHandler {
+  return async (req, _res, next) => {
     const userId = verify(req.cookies?.[SESSION_COOKIE], secret);
-    if (userId) req.user = byId.get(userId) as unknown as UserRow | undefined;
+    if (userId) req.user = await sql.get<UserRow>("SELECT id, email, name FROM users WHERE id = ?", [userId]);
     next();
   };
 }

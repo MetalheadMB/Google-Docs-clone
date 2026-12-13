@@ -5,14 +5,16 @@
 One TypeScript codebase, one deployable service.
 
 ```
-Browser (React + TipTap)  ──fetch /api──▶  Express  ──▶  SQLite (node:sqlite)
-        ▲                                     │
-        └──── built client (dist/client) ◀────┘  served by the same process
+Vercel:   Browser ──▶ CDN (static React app)
+                 └──▶ /api/* ──▶ one serverless function (bundled Express) ──▶ Turso (hosted SQLite, over HTTP)
+
+Local / Docker:  Browser ──▶ one Node server (Express API + built client) ──▶ SQLite file (node:sqlite)
 ```
 
 - **Frontend:** React 19 + Vite. The editor is TipTap (ProseMirror), which provides a correct editing model, keyboard shortcuts, undo history and list behaviour. Routing is a few lines of hash routing, so deep links work on any host without server rewrites.
 - **Backend:** Express 5 with zod validation and one JSON error shape. Routes live in `createApp(db)`, so tests run the real app against an in-memory database.
-- **Storage:** SQLite through Node's built-in `node:sqlite`. It's a single file and needs no native driver to compile in CI or Docker. There are three tables: `users`, `documents` (with a `version` counter) and `document_shares (document_id, user_id, role)`.
+- **Storage:** SQLite everywhere, behind a four-method async interface (`all/get/run/batch`) with two drivers. Locally and in Docker it's Node's built-in `node:sqlite` (a file, no account, no native build). On Vercel, whose functions have no persistent disk, it's Turso via `@libsql/client/web` (plain `fetch`, no native code). Same schema, same SQL. The test suite runs against both drivers. There are three tables: `users`, `documents` (with a `version` counter) and `document_shares (document_id, user_id, role)`.
+- **Vercel packaging:** `scripts/build-vercel.mjs` writes Vercel's Build Output API directly. The client goes to the CDN, and the API is bundled with esbuild into one self-contained function, so there's no guessing how the platform compiles TypeScript. The function's routing rewrite is normalised in `server/vercel.ts`, and the DB connection and migrations run once per warm instance.
 
 ## What I prioritized, and why
 
@@ -29,8 +31,8 @@ Browser (React + TipTap)  ──fetch /api──▶  Express  ──▶  SQLite 
 | Mocked auth (pick a seeded user; HMAC-signed HttpOnly cookie) | Reviewers can test multi-user sharing in seconds. The cookie can't be forged from the browser. | No passwords or sign-up. Real auth (OAuth/SSO) would replace only `/login`, because everything downstream uses `req.user`. |
 | Optimistic locking + polling instead of real-time co-editing | Real-time editing (CRDT via Yjs + WebSockets) is a project of its own. Conflict detection delivers the important guarantee, no silent data loss, in a fraction of the scope. | Two editors can't type in the same doc simultaneously without a conflict prompt. Next step: Yjs + `y-prosemirror` over WebSockets, persisting snapshots. |
 | HTML storage | Native to the editor and importers, human-readable, easy to export later. | Needs sanitization, which is done. Diffing and comments would be easier on ProseMirror JSON. |
-| SQLite | No setup for reviewers. Transactional, relational sharing model. | Single writer, single instance. The schema ports directly to Postgres when there are multiple instances. |
-| One service serving API + client | One deploy, one URL, no CORS. | Fine at this scale. A CDN in front would take the static assets. |
+| SQLite (local) / Turso (Vercel) | No setup for reviewers running locally. Serverless-safe storage on Vercel without changing the SQL. Transactional, relational sharing model. | Turso adds a network hop per query (fine at this scale). The schema also ports directly to Postgres. |
+| Same origin for API and client | One URL, no CORS, cookies just work. | None at this scale. |
 | Import creates a new document (not "insert into current doc") | Clearest mental model and simplest error handling. | Inserting into an existing draft is a small addition: same converter, `insertContent` on the client. |
 
 ## Not built (on purpose, for the timebox)

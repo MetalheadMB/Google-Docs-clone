@@ -1,13 +1,27 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import request from "supertest";
-import { openDb } from "./db.ts";
+import { createClient } from "@libsql/client";
+import { libsqlDriver, migrate, nodeSqliteDriver, type LibsqlClient, type Sql } from "./db.ts";
 import { createApp } from "./app.ts";
 import { textToHtml } from "./importers.ts";
+import { restoreOriginalUrl } from "./vercel.ts";
+
+/**
+ * The whole suite runs twice: once on Node's built-in SQLite (local dev, Docker)
+ * and once on the libSQL client that Vercel deploys use with Turso.
+ */
+const drivers: Array<[string, () => Promise<Sql>]> = [
+  ["node:sqlite", () => nodeSqliteDriver(":memory:")],
+  ["libsql (Turso)", async () => libsqlDriver(createClient({ url: ":memory:" }) as unknown as LibsqlClient)],
+];
 
 let app: ReturnType<typeof createApp>;
 
-beforeEach(() => {
-  app = createApp({ db: openDb(":memory:"), sessionSecret: "test-secret" });
+describe.each(drivers)("API on %s", (_name, makeDriver) => {
+beforeEach(async () => {
+  const sql = await makeDriver();
+  await migrate(sql);
+  app = createApp({ sql, sessionSecret: "test-secret" });
 });
 
 /** Signs in as a seeded user and returns an agent that keeps the session cookie. */
@@ -147,11 +161,6 @@ describe("file import", () => {
       .expect(413);
   });
 
-  it("converts plain text paragraphs and escapes markup", () => {
-    expect(textToHtml("Hello <b>world</b>\nline two\n\nNext para")).toBe(
-      "<p>Hello &lt;b&gt;world&lt;/b&gt;<br>line two</p><p>Next para</p>",
-    );
-  });
 });
 
 describe("docx import", () => {
@@ -175,5 +184,38 @@ describe("docx import", () => {
     const alice = await signIn("alice@ajaia.dev");
     const res = await alice.post("/api/documents/import").attach("file", Buffer.from("not a zip"), "fake.docx").expect(422);
     expect(res.body.error.code).toBe("unreadable_file");
+  });
+});
+
+it("deletes a document together with its shares", async () => {
+  const alice = await signIn("alice@ajaia.dev");
+  const bob = await signIn("bob@ajaia.dev");
+  const { body } = await alice.post("/api/documents").send({ title: "Temp" }).expect(201);
+  await alice.post(`/api/documents/${body.document.id}/shares`).send({ email: "bob@ajaia.dev", role: "editor" }).expect(201);
+  await alice.delete(`/api/documents/${body.document.id}`).expect(204);
+  await alice.get(`/api/documents/${body.document.id}`).expect(404);
+  expect((await bob.get("/api/documents").expect(200)).body.shared).toHaveLength(0);
+});
+});
+
+describe("helpers", () => {
+  it("converts plain text paragraphs and escapes markup", () => {
+    expect(textToHtml("Hello <b>world</b>\nline two\n\nNext para")).toBe(
+      "<p>Hello &lt;b&gt;world&lt;/b&gt;<br>line two</p><p>Next para</p>",
+    );
+  });
+
+  it("restores the original /api path on Vercel whichever URL the function sees", () => {
+    expect(restoreOriginalUrl("/api?__path=documents/abc/shares")).toBe("/api/documents/abc/shares");
+    expect(restoreOriginalUrl("/api/documents/abc?__path=documents/abc")).toBe("/api/documents/abc");
+    expect(restoreOriginalUrl("/api/users")).toBe("/api/users");
+    expect(restoreOriginalUrl("/api?__path=documents&x=1")).toBe("/api/documents?x=1");
+  });
+});
+
+describe("environment", () => {
+  it("refuses to fall back to a local file on Vercel", async () => {
+    const { openDbFromEnv } = await import("./db.ts");
+    await expect(openDbFromEnv({ VERCEL: "1" })).rejects.toThrow(/TURSO_DATABASE_URL/);
   });
 });

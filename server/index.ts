@@ -1,22 +1,16 @@
+// Long-running server: local dev, `npm start`, Docker/Render. (Vercel uses server/vercel.ts.)
 import express from "express";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { openDb } from "./db.ts";
+import { openDbFromEnv } from "./db.ts";
 import { createApp } from "./app.ts";
 import { errorHandler } from "./errors.ts";
+import { getSessionSecret } from "./config.ts";
 
-const isProd = process.env.NODE_ENV === "production";
 const port = Number(process.env.PORT ?? 3001);
-const dbPath = process.env.DB_PATH ?? resolve("data/ajaia-docs.db");
 
-let sessionSecret = process.env.SESSION_SECRET;
-if (!sessionSecret) {
-  if (isProd) console.warn("[warn] SESSION_SECRET is not set; using an insecure default. Set it in your host's env vars.");
-  sessionSecret = "dev-only-insecure-secret";
-}
-
-const db = openDb(dbPath);
-const app = createApp({ db, sessionSecret });
+const sql = await openDbFromEnv();
+const app = createApp({ sql, sessionSecret: getSessionSecret() });
 
 // In production the API also serves the built React app (one service to deploy).
 const clientDir = resolve("dist/client");
@@ -27,5 +21,6 @@ if (existsSync(clientDir)) {
 }
 
 app.listen(port, () => {
-  console.log(`Ajaia Docs listening on http://localhost:${port} (db: ${dbPath})`);
+  const where = process.env.TURSO_DATABASE_URL ? "Turso" : process.env.DB_PATH ?? "data/ajaia-docs.db";
+  console.log(`Ajaia Docs listening on http://localhost:${port} (db: ${where})`);
 });
